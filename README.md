@@ -1,6 +1,12 @@
-# hqit-IdP-OIDC
+# HQIT OIDC Identity Provider
 
 统一身份服务，负责本地账号、密码哈希、浏览器身份会话、OIDC 和可选 SCIM 2.0 目录。应用通过标准 OIDC 接入；角色和业务数据范围由应用授权服务管理。
+
+## 源码与兼容性
+
+本服务源自 [Panelion 的 hqit-IdP-OIDC 模块](https://github.com/SUGE2016/panelion/tree/80b7f3dead2049a85ad62d50feb4cba068162017/hqit-IdP-OIDC)，沿用[原源码使用许可](LICENSE.zh-CN.md)。应用通过 OIDC 发现地址接入，可选用 SCIM 2.0 管理账号和群组。应用权限与业务范围由各自的授权服务管理。
+
+已有部署迁移时保持 issuer、客户端标识、回调地址、签名密钥、数据库及 Cookie 配置。保留既有 Flyway 迁移文件，数据库变更使用后续迁移版本。
 
 ## 部署
 
