@@ -1,0 +1,72 @@
+import asyncio
+import base64
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from test_login_boundary import CLIENTS
+from di_identity.authentication.client import auth_request, client_auth
+from di_identity.interfaces.oidc import discovery, revoke
+from fastapi import HTTPException
+
+
+class OidcProtocolBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        CLIENTS.clear()
+        CLIENTS["test"] = {"secret": "test-secret", "redirect_uris": ["https://app.test/callback"]}
+        self.query = dict(
+            client_id="test",
+            redirect_uri="https://app.test/callback",
+            response_type="code",
+            scope="openid profile",
+            state="state",
+            code_challenge="a" * 43,
+            code_challenge_method="S256",
+        )
+
+    def test_valid_s256_and_optional_nonce(self):
+        self.assertEqual("", auth_request(self.query)["nonce"])
+
+    def test_redirect_and_pkce_are_exact(self):
+        for key, value in [
+            ("redirect_uri", "https://evil.test"),
+            ("code_challenge_method", "plain"),
+            ("code_challenge", "short"),
+            ("scope", "openid admin"),
+        ]:
+            with self.subTest(key=key), self.assertRaises(HTTPException):
+                auth_request(dict(self.query, **{key: value}))
+
+    def test_confidential_client_requires_secret(self):
+        with self.assertRaises(HTTPException):
+            client_auth(SimpleNamespace(headers={}), {"client_id": "test"})
+        header = "Basic " + base64.b64encode(b"test:test-secret").decode()
+        self.assertEqual("test", client_auth(SimpleNamespace(headers={"authorization": header}))[0])
+
+    def test_public_client_cannot_use_directory_auth(self):
+        CLIENTS["public"] = {"token_endpoint_auth_method": "none", "redirect_uris": []}
+        self.assertEqual(
+            "public", client_auth(SimpleNamespace(headers={}), {"client_id": "public"})[0]
+        )
+        with self.assertRaises(HTTPException):
+            client_auth(SimpleNamespace(headers={}))
+        header = "Basic " + base64.b64encode(b"public:").decode()
+        with self.assertRaises(HTTPException):
+            client_auth(SimpleNamespace(headers={"authorization": header}))
+
+    def test_discovery_matches_signing_and_registered_methods(self):
+        CLIENTS["public"] = {"token_endpoint_auth_method": "none", "redirect_uris": []}
+        self.assertEqual(["RS256"], discovery()["id_token_signing_alg_values_supported"])
+        self.assertEqual(
+            ["client_secret_basic", "none"], discovery()["token_endpoint_auth_methods_supported"]
+        )
+
+    def test_public_client_cannot_revoke_confidential_tokens(self):
+        CLIENTS["public"] = {"token_endpoint_auth_method": "none", "redirect_uris": []}
+        request = SimpleNamespace(
+            headers={}, form=AsyncMock(return_value={"client_id": "public", "token": "opaque"})
+        )
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(revoke(request))
+        self.assertEqual(401, caught.exception.status_code)
+        self.assertEqual("INVALID_CLIENT", caught.exception.detail)
+        self.assertNotIn("none", discovery()["revocation_endpoint_auth_methods_supported"])
