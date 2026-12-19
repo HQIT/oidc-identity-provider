@@ -53,3 +53,21 @@ class LoginBoundaryTest(unittest.TestCase):
             self.assertEqual(redirect_origin(uri), origin)
         for uri in ["https://example.org;data:/", "https://*.example.org/", "https://host:99999/", "https://host other/"]:
             self.assertFalse(redirect_ok(uri))
+
+    def test_login_cookies_are_isolated_by_client(self):
+        from unittest.mock import patch
+        from di_identity.interfaces import login_ui
+
+        with patch.object(Path, "read_text", return_value="<!--IDENTITY_CONTEXT-->"):
+            first, other, retry = [
+                login_ui.page({"client_id": app})
+                for app in ("portal", "orders", "portal")
+            ]
+        def name(response):
+            return response.headers["set-cookie"].split("=", 1)[0]
+
+        self.assertNotEqual(name(first), name(other))
+        self.assertEqual(name(first), name(retry))
+        self.assertNotEqual(first.headers["set-cookie"], retry.headers["set-cookie"])
+        self.assertEqual(first.headers["cache-control"], "no-store")
+        self.assertIn("HttpOnly", first.headers["set-cookie"])
