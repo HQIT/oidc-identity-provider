@@ -4,13 +4,13 @@ import secrets
 from urllib.parse import urlencode, urlsplit
 import jwt
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from ..configuration import CLIENTS, COOKIE, CSRF_COOKIE, ISSUER, KEY, KID, PUBLIC, SECURE
 from ..infrastructure.persistence import connect
 from ..infrastructure.cryptography import b64, digest, now, number
 from ..accounts.application import authenticate
 from ..authentication.client import client_auth, auth_request, origin
-from .login_ui import page
+from .login_ui import login_cookie, page
 
 router = APIRouter()
 
@@ -116,7 +116,15 @@ async def login(request: Request):
     origin(request)
     form = dict(await request.form())
     csrf = form.pop("csrf", "")
-    if not csrf or not secrets.compare_digest(csrf, request.cookies.get(CSRF_COOKIE, "")):
+    cookie_name = login_cookie(form.get("client_id", ""))
+    if not csrf or not csrf.isascii() or not secrets.compare_digest(csrf, request.cookies.get(cookie_name, "")):
+        if "text/html" in request.headers.get("accept", ""):
+            return HTMLResponse(
+                '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+                '<title>登录页已失效</title><main><h1>登录页已失效</h1>'
+                '<p>请从原应用重新打开登录页，并在 5 分钟内提交。</p></main></html>',
+                status_code=403, headers={"Cache-Control": "no-store"},
+            )
         raise HTTPException(403, "CSRF_INVALID")
     username, password = form.pop("username", ""), form.pop("password", "")
     q = auth_request(form)
@@ -140,7 +148,7 @@ async def login(request: Request):
         )
     response = issue_code(account, q, sid)
     response.set_cookie(COOKIE, cookie, httponly=True, secure=SECURE, samesite="lax", max_age=28800)
-    response.delete_cookie(CSRF_COOKIE)
+    response.delete_cookie(cookie_name)
     return response
 
 
