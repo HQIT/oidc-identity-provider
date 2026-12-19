@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.idp_secret
+node_modules
+dist/
+target/
+*.pem
+.env
