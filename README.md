@@ -8,6 +8,12 @@
 
 已有部署迁移时保持 issuer、客户端标识、回调地址、签名密钥、数据库及 Cookie 配置。保留既有 Flyway 迁移文件，数据库变更使用后续迁移版本。
 
+## OIDC 登录表单
+
+同一应用的多个标签页各有独立的表单校验 Cookie，仅发送到 `/login`，有效期 5 分钟。提交成功或重新显示密码输入页时只清理当前表单。已登录会话的期限保持不变。
+
+浏览器提交过期表单时，IdP 不验证密码。来源、客户端、回调地址及授权参数合法时，用 HTTP 303 将 [OIDC 登录错误](https://openid.net/specs/openid-connect-core-1_0.html#AuthError) `login_required` 和原 `state` 返回已登记的回调地址。应用须核对浏览器绑定与 `state` 后发起新授权，限制自动重试次数。无效回调地址不会触发跳转，非 HTML 请求仍返回 403 `CSRF_INVALID`。
+
 ## 部署
 
 使用 PostgreSQL。安装 `requirements.lock.txt` 中锁定的依赖；构建 `ui/` 登录页面和 `tools/identity-migrations/` Flyway 任务。运行迁移后启动 `PYTHONPATH=src python -m uvicorn di_identity.main:app`，或使用 `run.sh`。Dockerfile 使用已构建的 `ui/dist`，部署模板在 `deploy/`。

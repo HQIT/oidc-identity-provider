@@ -102,13 +102,17 @@ def authorize(request: Request):
     if account and q.get("prompt") != "login":
         return issue_code(account, q, account["sid"])
     if q.get("prompt") == "none":
-        return RedirectResponse(
-            q["redirect_uri"]
-            + ("&" if "?" in q["redirect_uri"] else "?")
-            + urlencode({"error": "login_required", "state": q["state"]}),
-            302,
-        )
+        return login_required(q, status=302)
     return page(q)
+
+
+def login_required(q, status):
+    return RedirectResponse(
+        q["redirect_uri"]
+        + ("&" if "?" in q["redirect_uri"] else "?")
+        + urlencode({"error": "login_required", "state": q["state"]}),
+        status, headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/login")
@@ -116,9 +120,19 @@ async def login(request: Request):
     origin(request)
     form = dict(await request.form())
     csrf = form.pop("csrf", "")
-    cookie_name = login_cookie(form.get("client_id", ""))
+    username, password = form.pop("username", ""), form.pop("password", "")
+    if not isinstance(csrf, str) or not all(isinstance(v, str) for v in form.values()):
+        raise HTTPException(400, "INVALID_REQUEST")
+    cookie_name = login_cookie(form, csrf)
     if not csrf or not csrf.isascii() or not secrets.compare_digest(csrf, request.cookies.get(cookie_name, "")):
         if "text/html" in request.headers.get("accept", ""):
+            # Only the registered RP can restart an expired browser transaction.
+            try:
+                q = auth_request(form)
+            except HTTPException:
+                pass
+            else:
+                return login_required(q, status=303)
             return HTMLResponse(
                 '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
                 '<title>登录页已失效</title><main><h1>登录页已失效</h1>'
@@ -126,18 +140,19 @@ async def login(request: Request):
                 status_code=403, headers={"Cache-Control": "no-store"},
             )
         raise HTTPException(403, "CSRF_INVALID")
-    username, password = form.pop("username", ""), form.pop("password", "")
     q = auth_request(form)
     try:
         account = authenticate(username, password)
     except HTTPException as error:
         if error.status_code not in (401, 429):
             raise
-        return page(
+        response = page(
             q,
             error="LOGIN_THROTTLED" if error.status_code == 429 else "INVALID_CREDENTIALS",
             status=error.status_code,
         )
+        response.delete_cookie(cookie_name, path="/login")
+        return response
     cookie = secrets.token_urlsafe(32)
     sid = secrets.token_urlsafe(32)
     with connect() as db:
@@ -148,7 +163,7 @@ async def login(request: Request):
         )
     response = issue_code(account, q, sid)
     response.set_cookie(COOKIE, cookie, httponly=True, secure=SECURE, samesite="lax", max_age=28800)
-    response.delete_cookie(cookie_name)
+    response.delete_cookie(cookie_name, path="/login")
     return response
 
 
