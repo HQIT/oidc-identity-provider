@@ -2,8 +2,11 @@ import asyncio
 import base64
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from test_login_boundary import CLIENTS
+from di_identity.interfaces import oidc
 from di_identity.authentication.client import auth_request, client_auth
 from di_identity.interfaces.oidc import discovery, revoke
 from fastapi import HTTPException
@@ -22,6 +25,50 @@ class OidcProtocolBoundaryTest(unittest.TestCase):
             code_challenge="a" * 43,
             code_challenge_method="S256",
         )
+
+    def test_two_login_forms_and_retry_are_independent(self):
+        cookies = {}
+        request = SimpleNamespace(headers={"origin": oidc.ISSUER}, cookies=cookies)
+        with patch.object(Path, "read_text", return_value="<!--IDENTITY_CONTEXT-->"), patch.object(
+            oidc, "authenticate", side_effect=HTTPException(401, "INVALID_CREDENTIALS")
+        ) as authenticate:
+            forms = []
+            for state in ("first", "second"):
+                fields = auth_request(dict(self.query, state=state))
+                response = oidc.page(fields)
+                name, csrf = response.headers["set-cookie"].split(";")[0].split("=")
+                cookies[name] = csrf
+                forms.append(dict(fields, csrf=csrf, decision="allow"))
+            for form in forms:
+                request.form = AsyncMock(return_value=form)
+                response = asyncio.run(oidc.login(request))
+                self.assertEqual(response.status_code, 401)
+                self.assertIn("Max-Age=0", response.headers.getlist("set-cookie")[1])
+            self.assertEqual(authenticate.call_count, 2)
+            request.form = AsyncMock(return_value=dict(forms[0], state="second"))
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(oidc.login(request))
+            self.assertEqual(caught.exception.detail, "CSRF_INVALID")
+
+    def test_expiry_returns_only_error_and_state_to_registered_client(self):
+        form = dict(self.query, csrf="expired", username="private", password="private")
+        request = SimpleNamespace(headers={"origin": oidc.ISSUER, "accept": "text/html"},
+                                  cookies={}, form=AsyncMock(return_value=form))
+        with patch.object(oidc, "authenticate") as authenticate:
+            response = asyncio.run(oidc.login(request))
+            self.assertEqual(response.status_code, 303)
+            url = urlsplit(response.headers["location"])
+            self.assertEqual(url._replace(query="").geturl(), self.query["redirect_uri"])
+            self.assertEqual(parse_qs(url.query), {"error": ["login_required"], "state": ["state"]})
+            form["redirect_uri"] = "https://evil.test/"
+            response = asyncio.run(oidc.login(request))
+            self.assertEqual(response.status_code, 403)
+            self.assertNotIn("location", response.headers)
+            request.headers["origin"] = "https://evil.test"
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(oidc.login(request))
+            self.assertEqual(caught.exception.detail, "ORIGIN_REQUIRED")
+            authenticate.assert_not_called()
 
     def test_valid_s256_and_optional_nonce(self):
         self.assertEqual("", auth_request(self.query)["nonce"])
